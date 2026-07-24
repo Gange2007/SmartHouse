@@ -124,17 +124,12 @@ function AuthPage() {
     search.tab ?? "signin",
   );
 
+  // If already signed in, redirect away from auth page
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => {
       if (data.user) navigate({ to: search.redirect ?? "/dashboard" });
     });
   }, [navigate, search.redirect]);
-
-  // UX requirement: remove sign-in page completely.
-  // If someone navigates with tab=signin, send them straight to dashboard.
-  useEffect(() => {
-    if (tab === "signin") navigate({ to: search.redirect ?? "/dashboard" });
-  }, [tab, navigate, search.redirect]);
 
   return (
     <div className="min-h-screen">
@@ -197,7 +192,7 @@ function SignInForm({
   const navigate = useNavigate();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [errors, setErrors] = useState<{ email?: string; password?: string }>({});
+  const [errors, setErrors] = useState<{ email?: string; password?: string; general?: string }>({});
   const [loading, setLoading] = useState(false);
 
   function validate(): boolean {
@@ -218,10 +213,17 @@ function SignInForm({
       navigate({ to: redirect ?? "/dashboard" });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Sign-in failed";
-      // Map message to field-level errors where possible
-      if (msg.toLowerCase().includes("email")) {
+      // "Incorrect email or password" is a combined credential error — show it
+      // as a general message rather than under a single field
+      if (
+        msg.toLowerCase().includes("incorrect") ||
+        msg.toLowerCase().includes("invalid") ||
+        msg.toLowerCase().includes("credentials")
+      ) {
+        setErrors({ general: msg });
+      } else if (msg.toLowerCase().includes("email")) {
         setErrors((e) => ({ ...e, email: msg }));
-      } else if (msg.toLowerCase().includes("password") || msg.toLowerCase().includes("credentials")) {
+      } else if (msg.toLowerCase().includes("password")) {
         setErrors((e) => ({ ...e, password: msg }));
       } else {
         toast.error(msg);
@@ -262,6 +264,13 @@ function SignInForm({
         <div className="h-px flex-1 bg-border" /> or sign in with email <div className="h-px flex-1 bg-border" />
       </div>
 
+      {/* General credential error */}
+      {errors.general && (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          {errors.general}
+        </div>
+      )}
+
       {/* Email */}
       <div>
         <Label htmlFor="signin-email" className="text-xs uppercase tracking-wider text-muted-foreground">
@@ -276,7 +285,7 @@ function SignInForm({
             placeholder="you@example.com"
             autoComplete="email"
             value={email}
-            onChange={(e) => { setEmail(e.target.value); setErrors((x) => ({ ...x, email: undefined })); }}
+            onChange={(e) => { setEmail(e.target.value); setErrors((x) => ({ ...x, email: undefined, general: undefined })); }}
           />
         </div>
         <FieldError msg={errors.email ?? null} />
@@ -302,7 +311,7 @@ function SignInForm({
             <PasswordInput
               id="signin-password"
               value={password}
-              onChange={(v) => { setPassword(v); setErrors((x) => ({ ...x, password: undefined })); }}
+              onChange={(v) => { setPassword(v); setErrors((x) => ({ ...x, password: undefined, general: undefined })); }}
               placeholder="Your password"
               autoComplete="current-password"
             />
@@ -366,9 +375,18 @@ function SignUpForm({ onSwitch }: { onSwitch: (t: "signin" | "forgot") => void }
     setLoading(true);
     try {
       await signUpServer({ data: { fullName: name.trim(), email, password } });
-      await signIn(email, password);
-      toast.success("Account created! Welcome to SmartHouse AI.");
-      navigate({ to: "/dashboard" });
+      // Attempt auto sign-in after registration. This may fail if email
+      // confirmation is required — in that case, show a message to check inbox.
+      try {
+        await signIn(email, password);
+        toast.success("Account created! Welcome to SmartHouse AI.");
+        navigate({ to: "/dashboard" });
+      } catch {
+        toast.success(
+          "Account created! Please check your email to confirm your account, then sign in.",
+        );
+        onSwitch("signin");
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Registration failed";
       if (msg.toLowerCase().includes("email")) {
